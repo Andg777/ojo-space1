@@ -1,14 +1,15 @@
 import math as m
 import random
 import time
+import shutil
+import sys
 
-import numpy as np 
+import numpy as np
 
 SIZE = 8
-FPS = 30
+FPS = 20
 SS = 2
-ASPECT = 1.40
-MAXROWS = 30
+MAXROWS = 40
 TK_MS = 13.0
 
 T_OPEN = 0.9
@@ -151,12 +152,11 @@ for i in range(NLO):
 D = {}
 
 
-def init(cw, ch, rows):
-    global CW, CH, ROWS, COLS, W, H, GW, GH, X, Y, RS, XC, YC, RSC, HSC, ARROWS_OK
+def init(cols, rows, cw=1, ch=2):
+    global CW, CH, ROWS, COLS, W, H, GW, GH, X, Y, RS, XC, YC, RSC, HSC
     CW, CH = cw, ch
-    ROWS = rows
-    COLS = int(rows * ch * ASPECT / cw) // 2 * 2
-    ROWS = ROWS // 2 * 2
+    COLS = cols // 2 * 2
+    ROWS = rows // 2 * 2
     W, H = COLS * CW, ROWS * CH
     GW, GH = COLS * SS, ROWS * SS
     xs = (np.arange(GW, dtype=np.float32) + 0.5) * (CW / SS)
@@ -283,7 +283,6 @@ def eye_scene(t, z, ou, gx, gy, Rp, sp):
         d_in = np.minimum(du_in, dl_in)
         m_in = np.clip(d_in / (1.6 * px) + 0.5, 0, 1)[..., None]
 
-
     ia = (((np.arctan2(pm_v, pm_u) / (2 * m.pi)) % 1.0) * NA).astype(np.int32) % NA
     rn = np.clip((r - Rp) / (RI - Rp), 0, 1.3)
     rb = rn * 14
@@ -306,7 +305,6 @@ def eye_scene(t, z, ou, gx, gy, Rp, sp):
     if near:
         ir *= (0.30 + 0.70 * ss(0, 0.16, du_in))[..., None]
 
-
     if near:
         cw = ss(0.40, 0.95, np.abs(s))
         sh = (0.38 + 0.62 * ss(0, 0.22, du_in)) * (0.72 + 0.28 * ss(0, 0.10, dl_in)) * (1 - 0.30 * cw)
@@ -319,12 +317,10 @@ def eye_scene(t, z, ou, gx, gy, Rp, sp):
     else:
         inside = ir
 
-
     Rps = Rp * z
     vig = 0.25 + 0.75 * ss(0, 0.30 * Rps, Rps - RS)
     pm = np.clip((Rp - r) / (1.6 * px) + 0.5, 0, 1)
     inside = mix(inside, sp * vig[..., None], pm[..., None])
-
 
     fade = max(0.0, min(1.0, 1 - (z - 1.6) / 2.4))
     if fade > 0:
@@ -336,7 +332,6 @@ def eye_scene(t, z, ou, gx, gy, Rp, sp):
 
     if not near:
         return inside, pm
-
 
     if z < 2.6:
         mid = 0.5 * (vu + vl)
@@ -573,7 +568,6 @@ def bloom(img):
 
 
 def render_cells(t, dt):
-    S["last"] = t
     prog = zp(t)
     idle = ease(t / T_Z0)
     z = m.exp(m.log(ZEND) * prog) * (1 + 0.05 * idle + 0.004 * m.sin(t * 0.9))
@@ -631,94 +625,89 @@ def render_cells(t, dt):
     return idx, q
 
 
-def plan_updates(idx, q, d_idx, d_q, budget):
-    same = idx == d_idx
-    delta = np.abs(q - d_q).max(axis=2)
-    blank_both = (idx == 0) & (d_idx == 0)
-    need = (~blank_both) & ((~same) | (delta >= 2))
-    cells = np.flatnonzero(need)
-    if len(cells) > budget:
-        prio = ((~same).astype(np.int16) * 6 + delta).ravel()[cells]
-        top = np.argpartition(-prio, budget)[:budget]
-        cells = cells[top]
-    return cells
+_COLCACHE = {}
+
+
+def _esc(k):
+    s = _COLCACHE.get(k)
+    if s is None:
+        s = "\x1b[38;2;%d;%d;%dm" % (
+            k[0] * 255 // (QL - 1),
+            k[1] * 255 // (QL - 1),
+            k[2] * 255 // (QL - 1),
+        )
+        _COLCACHE[k] = s
+    return s
+
+
+def frame_str(idx, q):
+    ids = idx.tolist()
+    qs = q.tolist()
+    lines = []
+    for r in range(ROWS):
+        parts = []
+        last = None
+        row_ids = ids[r]
+        row_q = qs[r]
+        for c in range(COLS):
+            k = tuple(row_q[c])
+            if k != last:
+                parts.append(_esc(k))
+                last = k
+            parts.append(RAMP[row_ids[c]])
+        parts.append("\x1b[0m")
+        lines.append("".join(parts))
+    return "\n".join(lines)
+
+
+def term_size():
+    sz = shutil.get_terminal_size((60, 30))
+    # Una columna menos evita el salto de línea automático;
+    # una fila menos evita que la terminal haga scroll.
+    return sz.columns - 1, min(MAXROWS, sz.lines - 1)
 
 
 def main():
-    import tkinter as tk
-    import tkinter.font as tkf
+    out = sys.stdout
+    cols, rows = term_size()
+    init(cols, rows)
+    last_size = (cols, rows)
+    out.write("\x1b[?25l\x1b[2J")
+    out.flush()
 
-    root = tk.Tk()
-    root.title("Eye -> Space")
-    root.resizable(False, False)
-    root.bind("<Escape>", lambda e: root.destroy())
-    fams = set(tkf.families())
-    mono = next((f for f in ("Cascadia Mono", "Consolas", "Courier New", "DejaVu Sans Mono", "Courier")
-                 if f in fams), "Courier")
-    scr_h = root.winfo_screenheight()
-    fnt = tkf.Font(root=root, family=mono, size=SIZE, weight="bold")
-    ch_ = fnt.metrics("linespace")
-    cw_ = fnt.measure("M")
-    rows = min(MAXROWS, (scr_h - 110) // ch_)
-    init(cw_, ch_, rows)
-    root.geometry(f"{W}x{H}+{(root.winfo_screenwidth() - W) // 2}+{max(0, (scr_h - H) // 2 - 20)}")
-    cv = tk.Canvas(root, width=W, height=H, bg="#010203", highlightthickness=0)
-    cv.pack()
+    t0 = time.perf_counter()
+    prev = 0.0
+    next_check = 0.0
+    frame_time = 1.0 / FPS
 
-    items = np.zeros((ROWS, COLS), dtype=object)
-    items[:] = 0
-    d_idx = np.zeros((ROWS, COLS), np.int32)
-    d_q = np.zeros((ROWS, COLS, 3), np.int16)
-    hexc = {}
-    st = {"t0": time.perf_counter(), "budget": 2500, "cost": 0.012}
+    try:
+        while True:
+            now = time.perf_counter()
+            t = now - t0
 
-    def hx(rgb):
-        k = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
-        s_ = hexc.get(k)
-        if s_ is None:
-            s_ = "#%02x%02x%02x" % tuple(v * 255 // (QL - 1) for v in k)
-            hexc[k] = s_
-        return s_
+            # Revisa el tamaño de la terminal cada medio segundo
+            if t >= next_check:
+                next_check = t + 0.5
+                size = term_size()
+                if size != last_size:
+                    last_size = size
+                    init(*size)
+                    out.write("\x1b[2J")
 
-    def restart(_=None):
-        st["t0"] = time.perf_counter()
-        reset()
+            dt = min(max(t - prev, 0.0), 0.1)
+            prev = t
 
-    root.bind("r", restart)
-    root.bind("R", restart)
+            idx, q = render_cells(t, dt)
+            out.write("\x1b[H" + frame_str(idx, q))
+            out.flush()
 
-    def tick():
-        t0 = time.perf_counter()
-        t = t0 - st["t0"]
-        dt = min(max(t - S["last"], 0.0), 0.1)
-        idx, q = render_cells(t, dt)
-        cells = plan_updates(idx, q, d_idx, d_q, st["budget"])
-        t1 = time.perf_counter()
-        for f in cells:
-            r_, c_ = divmod(int(f), COLS)
-            ch = RAMP[idx[r_, c_]]
-            fill = hx(q[r_, c_])
-            it = items[r_, c_]
-            if it == 0:
-                if ch == " ":
-                    d_idx[r_, c_] = 0
-                    d_q[r_, c_] = q[r_, c_]
-                    continue
-                items[r_, c_] = cv.create_text((c_ + 0.5) * CW, (r_ + 0.5) * CH, text=ch, fill=fill,
-                                               font=fnt, anchor="center")
-            else:
-                cv.itemconfig(it, text=ch, fill=fill)
-            d_idx[r_, c_] = idx[r_, c_]
-            d_q[r_, c_] = q[r_, c_]
-        if len(cells) > 50:
-            per = (time.perf_counter() - t1) / len(cells)
-            st["cost"] = 0.7 * st["cost"] + 0.3 * per
-            st["budget"] = int(min(12000, max(400, (TK_MS / 1000.0) / max(st["cost"], 1e-6))))
-        el = (time.perf_counter() - t0) * 1000
-        root.after(max(1, int(1000 / FPS - el)), tick)
-
-    root.after(100, tick)
-    root.mainloop()
+            spent = time.perf_counter() - now
+            time.sleep(max(0.0, frame_time - spent))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        out.write("\x1b[0m\x1b[?25h\x1b[2J\x1b[H")
+        out.flush()
 
 
 if __name__ == "__main__":
