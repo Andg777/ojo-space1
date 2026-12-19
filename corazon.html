@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Te amo Carolina</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #out { margin: 0; font-family: monospace; font-size: 12px; line-height: 12px; white-space: pre; color: #fff; }
+  #msg { position: fixed; top: 4px; left: 4px; color: #888; font: 12px monospace; }
+  #love {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; pointer-events: none;
+    opacity: 0; font-family: 'Brush Script MT', 'Lucida Handwriting', 'Segoe Script', cursive;
+    color: #fff0f6; text-align: center; line-height: 1;
+    text-shadow: 0 0 12px #ff3c82, 0 0 28px #ff3c82, 0 0 46px rgba(255,60,130,.7);
+  }
+  #love .beat { animation: beat 2.4s ease-in-out infinite; display: flex; flex-direction: column; align-items: center; }
+  #love .a { font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-size: 5.5vmin; color: #ffd6e8; margin-bottom: 1vmin; }
+  #love .b { font-size: 13vmin; }
+  @keyframes beat { 0%,100% { transform: scale(1); } 15% { transform: scale(1.06); } 30% { transform: scale(1); } }
+
+  #photo { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2vmin;
+    pointer-events: none; opacity: 0; }
+  #photo img { max-height: 62vh; max-width: 82vw; border-radius: 14px;
+    border: 3px solid #ff8fb8; box-shadow: 0 0 24px #ff3c82; }
+  #photo .cap { font-family: Georgia, serif; font-style: italic; font-size: 4.5vmin;
+    color: #ffd6e8; text-shadow: 0 0 10px #ff3c82; }
+</style>
+</head>
+<body>
+<pre id="out"></pre>
+<div id="love"><div class="beat"><div class="a">te amo</div><div class="b">Carolina</div></div></div>
+<div id="photo"><img src="foto.png" alt=""><div class="cap">te amo Carolina</div></div>
+<div id="msg">Cargando Python (solo la primera vez)...</div>
+
+<!-- Envoltorio que ejecuta ojo.py, envía cada frame y controla el texto y la foto -->
+<script type="text/plain" id="wrap">
+import asyncio, time
+import js
+
+g = {"__name__": "ojo_mod"}
+exec(SRC, g)
+
+TEXT_T = g['T_HEART'] + 18.0
+
+async def run():
+    cols, rows = js.termSize().to_py()
+    rows = min(rows, g['MAXROWS'])
+    g['init'](cols, rows)
+    cur = (cols, rows)
+    t0 = time.perf_counter()
+    prev = 0.0
+    last_check = 0.0
+    while True:
+        now = time.perf_counter()
+        t = now - t0
+        if js.restartFlag:
+            js.restartFlag = False
+            t0 = time.perf_counter()
+            t = 0.0
+            prev = 0.0
+            g['reset']()
+        if t - last_check >= 0.5:
+            last_check = t
+            c, r = js.termSize().to_py()
+            size = (c, min(r, g['MAXROWS']))
+            if size != cur:
+                cur = size
+                g['init'](*size)
+        dt = min(max(t - prev, 0.0), 0.1)
+        prev = t
+        idx, q = g['render_cells'](t, dt)
+        js.showFrame(g['frame_str'](idx, q))
+        ta = 0.0 if t < TEXT_T else min(1.0, (t - TEXT_T) / 3.0)
+        pa = 0.0 if t < TEXT_T + 8.0 else min(1.0, (t - TEXT_T - 8.0) / 3.0)
+        js.setTextAlpha(ta * (1 - pa))
+        js.setPhotoAlpha(pa)
+        await asyncio.sleep(max(0.0, 1.0 / g['FPS'] - (time.perf_counter() - now)))
+
+await run()
+</script>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+const out = document.getElementById('out');
+const msg = document.getElementById('msg');
+const love = document.getElementById('love');
+const photo = document.getElementById('photo');
+const CHAR_W = 7.2;
+
+window.restartFlag = false;
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') window.restartFlag = true; });
+addEventListener('pointerdown', () => { window.restartFlag = true; });
+
+window.termSize = () => [Math.floor(innerWidth / CHAR_W), Math.floor(innerHeight / 12)];
+
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const ANSI = /\x1b\[38;2;(\d+);(\d+);(\d+)m|\x1b\[0m/g;
+
+function ansiToHtml(s) {
+  let html = '', last = 0, open = false;
+  s.replace(ANSI, (m, r, g, b, off) => {
+    html += esc(s.slice(last, off));
+    last = off + m.length;
+    if (open) { html += '</span>'; open = false; }
+    if (r !== undefined) { html += `<span style="color:rgb(${r},${g},${b})">`; open = true; }
+    return m;
+  });
+  html += esc(s.slice(last));
+  if (open) html += '</span>';
+  return html;
+}
+
+window.showFrame = s => {
+  out.innerHTML = ansiToHtml(s);
+  msg.style.display = 'none';
+};
+window.setTextAlpha = a => { love.style.opacity = a; };
+window.setPhotoAlpha = a => { photo.style.opacity = a; };
+
+async function boot() {
+  try {
+    const src = await (await fetch('ojo.py', { cache: 'no-cache' })).text();
+    const py = await loadPyodide();
+    await py.loadPackage('numpy');
+    py.globals.set('SRC', src);
+    await py.runPythonAsync(document.getElementById('wrap').textContent);
+  } catch (err) {
+    msg.style.color = '#f66';
+    msg.textContent = 'Error: ' + err;
+  }
+}
+boot();
+</script>
+</body>
+</html>
